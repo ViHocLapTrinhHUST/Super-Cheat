@@ -1,0 +1,16 @@
+node_modules/
+out/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+.env.*
+*.log
+.DS_Store
+apps/sidecar/build/
+apps/sidecar/*.spec
+apps/sidecar/models/
+apps/sidecar/data/
+apps/desktop/release/
