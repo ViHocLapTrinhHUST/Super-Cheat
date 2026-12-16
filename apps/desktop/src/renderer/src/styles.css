@@ -51,6 +51,10 @@ button:disabled {
 .ov header nav {
   -webkit-app-region: no-drag;
 }
+.ov header b {
+  flex: none;
+  white-space: nowrap;
+}
 .ov header small {
   color: #8fa3aa;
   min-width: 0;

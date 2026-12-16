@@ -168,6 +168,8 @@ async def ask(body: AskBody) -> StreamingResponse:
             )
         except LLMError as e:
             yield sse("error", {"code": e.code, "message": e.message})
+        except Exception as e:  # noqa: BLE001
+            yield sse("error", {"code": "LLM_ERROR", "message": str(e)})
         # Client disconnect (Esc) cancels this generator and closes the provider stream (US-02-AC3).
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

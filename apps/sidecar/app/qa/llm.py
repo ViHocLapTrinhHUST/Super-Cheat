@@ -254,20 +254,35 @@ class GeminiProvider:
         self.model = best
         return best
 
+    def _thinking_config(self) -> dict:
+        if "2.5" in self.model:
+            return {"thinkingBudget": 0}
+        return {"thinkingLevel": "minimal"}
+
     async def stream(self, req: AskRequest) -> AsyncIterator[str]:
         headers = self._headers()
-        payload = {
-            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": self._user_parts(req)}],
-            "generationConfig": {"maxOutputTokens": 2048, "temperature": 0.4},
-        }
+        use_thinking = True
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-                for attempt in range(2):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+                for attempt in range(3):
+                    gen_cfg: dict = {"maxOutputTokens": 2048, "temperature": 0.4}
+                    if use_thinking:
+                        gen_cfg["thinkingConfig"] = self._thinking_config()
+                    payload = {
+                        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                        "contents": [{"role": "user", "parts": self._user_parts(req)}],
+                        "generationConfig": gen_cfg,
+                    }
                     url = f"{GEMINI_API_BASE}/models/{self.model}:streamGenerateContent"
                     async with client.stream("POST", url, params={"alt": "sse"}, headers=headers, json=payload) as resp:
-                        if resp.status_code == 404 and attempt == 0 and await self._discover_model(client):
+                        if resp.status_code == 404 and attempt < 2 and await self._discover_model(client):
                             continue
+                        if resp.status_code == 400 and use_thinking and attempt < 2:
+                            body = (await resp.aread()).decode("utf-8", errors="ignore")
+                            if "thinking" in body.lower():
+                                use_thinking = False
+                                continue
+                            raise self._map_status(resp.status_code, body)
                         if resp.status_code >= 400:
                             body = (await resp.aread()).decode("utf-8", errors="ignore")
                             raise self._map_status(resp.status_code, body)
@@ -287,6 +302,8 @@ class GeminiProvider:
                             cand = candidates[0]
                             parts = (cand.get("content") or {}).get("parts") or []
                             for part in parts:
+                                if part.get("thought"):
+                                    continue
                                 text = part.get("text")
                                 if text:
                                     yield text
@@ -302,23 +319,30 @@ class GeminiProvider:
 
     async def summarize(self, transcript: list[tuple[str, str]]) -> MeetingSummary:
         headers = self._headers()
-        payload = {
-            "system_instruction": {"parts": [{"text": SUMMARY_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": f"<transcript>\n{format_transcript(transcript)}\n</transcript>"}]}],
-            "generationConfig": {
-                "maxOutputTokens": 8192,
-                "temperature": 0.2,
-                "responseMimeType": "application/json",
-                "responseSchema": _SUMMARY_SCHEMA,
-            },
-        }
+        use_thinking = True
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
                 data = None
-                for attempt in range(2):
+                for attempt in range(3):
+                    gen_cfg: dict = {
+                        "maxOutputTokens": 8192,
+                        "temperature": 0.2,
+                        "responseMimeType": "application/json",
+                        "responseSchema": _SUMMARY_SCHEMA,
+                    }
+                    if use_thinking:
+                        gen_cfg["thinkingConfig"] = self._thinking_config()
+                    payload = {
+                        "system_instruction": {"parts": [{"text": SUMMARY_PROMPT}]},
+                        "contents": [{"role": "user", "parts": [{"text": f"<transcript>\n{format_transcript(transcript)}\n</transcript>"}]}],
+                        "generationConfig": gen_cfg,
+                    }
                     url = f"{GEMINI_API_BASE}/models/{self.model}:generateContent"
                     resp = await client.post(url, headers=headers, json=payload)
-                    if resp.status_code == 404 and attempt == 0 and await self._discover_model(client):
+                    if resp.status_code == 404 and attempt < 2 and await self._discover_model(client):
+                        continue
+                    if resp.status_code == 400 and use_thinking and attempt < 2 and "thinking" in resp.text.lower():
+                        use_thinking = False
                         continue
                     if resp.status_code >= 400:
                         raise self._map_status(resp.status_code, resp.text)
@@ -335,7 +359,7 @@ class GeminiProvider:
         if not candidates:
             raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
         parts = (candidates[0].get("content") or {}).get("parts") or []
-        raw_json = "".join(p.get("text", "") for p in parts).strip()
+        raw_json = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         if not raw_json:
             raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
         try:
