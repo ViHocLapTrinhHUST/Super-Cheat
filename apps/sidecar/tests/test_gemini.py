@@ -76,3 +76,37 @@ def test_gemini_error_mapping(monkeypatch):
     with pytest.raises(LLMError) as exc2:
         asyncio.run(GeminiProvider(api_key="rate").check())
     assert exc2.value.code == "RATE_LIMITED"
+
+
+def test_gemini_404_auto_discovers_active_model(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models/gemini-old-flash:streamGenerateContent"):
+            return httpx.Response(404, text="model not found")
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                        {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.0-pro", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                },
+            )
+        if request.url.path.endswith("/models/gemini-3.5-flash-lite:streamGenerateContent"):
+            sse = 'data: {"candidates":[{"content":{"parts":[{"text":"OK fallback"}]},"finishReason":"STOP"}]}\n\n'
+            return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+        return httpx.Response(404, text="unexpected")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+
+    p = GeminiProvider(api_key="AIza-test", model="gemini-old-flash")
+
+    async def run():
+        return [c async for c in p.stream(AskRequest(question="Hi"))]
+
+    chunks = asyncio.run(run())
+    assert "".join(chunks) == "OK fallback"
+    assert p.model == "gemini-3.5-flash-lite"

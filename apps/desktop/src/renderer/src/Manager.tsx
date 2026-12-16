@@ -349,7 +349,7 @@ function SettingsView(): React.JSX.Element {
               setKeyMsg(null)
             }}
           >
-            <option value="gemini">Gemini 2.5 Flash (Google AI Studio · có gói miễn phí)</option>
+            <option value="gemini">Gemini Flash (Google AI Studio · có gói miễn phí)</option>
             <option value="anthropic">Claude (Anthropic API)</option>
           </select>
         </label>
