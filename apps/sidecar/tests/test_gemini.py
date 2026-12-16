@@ -110,3 +110,36 @@ def test_gemini_404_auto_discovers_active_model(monkeypatch):
     chunks = asyncio.run(run())
     assert "".join(chunks) == "OK fallback"
     assert p.model == "gemini-3.5-flash-lite"
+
+
+def test_gemini_503_falls_back_to_next_model(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models/gemini-flash-latest:streamGenerateContent"):
+            return httpx.Response(503, json={"error": {"message": "This model is currently experiencing high demand."}})
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                },
+            )
+        if request.url.path.endswith("/models/gemini-flash-lite-latest:streamGenerateContent"):
+            sse = 'data: {"candidates":[{"content":{"parts":[{"text":"Trả lời nhanh"}]},"finishReason":"STOP"}]}\n\n'
+            return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+        return httpx.Response(404, text="unexpected")
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: orig_client(*a, transport=transport, **kw))
+
+    p = GeminiProvider(api_key="AIza-test", model="gemini-flash-latest")
+
+    async def run():
+        return [c async for c in p.stream(AskRequest(question="Hi"))]
+
+    chunks = asyncio.run(run())
+    assert "".join(chunks) == "Trả lời nhanh"
+    assert p.model == "gemini-flash-lite-latest"

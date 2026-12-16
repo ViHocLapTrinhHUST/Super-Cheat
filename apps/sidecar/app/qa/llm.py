@@ -151,7 +151,7 @@ class AnthropicProvider:
 
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 
 _SUMMARY_SCHEMA = {
     "type": "OBJECT",
@@ -192,13 +192,22 @@ class GeminiProvider:
 
     def _map_status(self, status_code: int, body_text: str) -> LLMError:
         lower = body_text.lower()
+        detail = ""
+        try:
+            err_obj = json.loads(body_text).get("error") or {}
+            detail = str(err_obj.get("message") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
         if status_code in (401, 403) or (status_code == 400 and ("api_key_invalid" in lower or "api key not valid" in lower)):
             return LLMError("KEY_INVALID", "API key Gemini không hợp lệ hoặc không có quyền dùng model này.")
         if status_code == 429:
-            return LLMError("RATE_LIMITED", "Gemini đang giới hạn tốc độ (quota), thử lại sau ít giây.")
+            return LLMError("RATE_LIMITED", "Gemini đang giới hạn tốc độ (quota free tier), thử lại sau ít giây.")
         if status_code == 404:
             return LLMError("LLM_ERROR", f"Không tìm thấy model Gemini `{self.model}`.")
-        return LLMError("LLM_ERROR", f"Lỗi từ Gemini (HTTP {status_code}).")
+        if status_code == 503:
+            return LLMError("LLM_ERROR", "Máy chủ Gemini đang quá tải (HTTP 503), thử lại sau vài giây.")
+        suffix = f": {detail[:160]}" if detail else ""
+        return LLMError("LLM_ERROR", f"Lỗi từ Gemini (HTTP {status_code}){suffix}.")
 
     def _headers(self) -> dict[str, str]:
         return {"x-goog-api-key": self._require_key(), "Content-Type": "application/json"}
@@ -212,11 +221,11 @@ class GeminiProvider:
             {"text": "Ảnh trên là màn hình hiện tại của người dùng trong cuộc họp.\n" + text},
         ]
 
-    async def _discover_model(self, client: httpx.AsyncClient) -> str | None:
-        """Query available models for this API key and pick the best active Flash model."""
+    async def _discover_models(self, client: httpx.AsyncClient, exclude: set[str]) -> list[str]:
+        """Query available models for this API key and rank active Flash models."""
         resp = await client.get(f"{GEMINI_API_BASE}/models", params={"pageSize": 100}, headers=self._headers())
         if resp.status_code >= 400:
-            return None
+            return []
         models = resp.json().get("models") or []
         names: list[str] = []
         for m in models:
@@ -225,34 +234,40 @@ class GeminiProvider:
                 continue
             raw_name = str(m.get("name") or "")
             name = raw_name.removeprefix("models/")
-            if name and name != self.model:
+            if name and name not in exclude:
                 names.append(name)
         if not names:
-            return None
+            return []
 
         bad = ("embedding", "aqa", "imagen", "veo", "tts", "audio", "image", "robotics", "computer-use")
 
-        def score(n: str) -> tuple[int, int, str]:
+        def score(n: str) -> tuple[int, str]:
             low = n.lower()
             if any(b in low for b in bad):
-                return (0, 0, low)
+                return (0, low)
+            if low == "gemini-flash-lite-latest":
+                return (100, low)
             if low == "gemini-flash-latest":
-                return (100, 0, low)
-            if low.startswith("gemini-") and "flash" in low and "lite" not in low and "preview" not in low and "exp" not in low:
-                return (90, 1, low)
+                return (95, low)
             if low.startswith("gemini-") and "flash-lite" in low and "preview" not in low and "exp" not in low:
-                return (85, 1, low)
+                return (92, low)
+            if low.startswith("gemini-") and "flash" in low and "lite" not in low and "preview" not in low and "exp" not in low:
+                return (88, low)
             if low.startswith("gemini-") and "flash" in low:
-                return (80, 1, low)
+                return (80, low)
             if low.startswith("gemini-"):
-                return (50, 1, low)
-            return (10, 0, low)
+                return (50, low)
+            return (10, low)
 
-        best = max(names, key=score)
-        if score(best)[0] <= 0:
+        ranked = [n for n in sorted(names, key=score, reverse=True) if score(n)[0] > 0]
+        return ranked
+
+    async def _discover_model(self, client: httpx.AsyncClient, exclude: set[str] | None = None) -> str | None:
+        ranked = await self._discover_models(client, exclude if exclude is not None else {self.model})
+        if not ranked:
             return None
-        self.model = best
-        return best
+        self.model = ranked[0]
+        return ranked[0]
 
     def _thinking_config(self) -> dict:
         if "2.5" in self.model:
@@ -261,10 +276,14 @@ class GeminiProvider:
 
     async def stream(self, req: AskRequest) -> AsyncIterator[str]:
         headers = self._headers()
+        tried: set[str] = set()
+        fallback_queue: list[str] | None = None
         use_thinking = True
+        last_err: LLMError | None = None
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
-                for attempt in range(3):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+                for _ in range(5):
+                    model = self.model
                     gen_cfg: dict = {"maxOutputTokens": 2048, "temperature": 0.4}
                     if use_thinking:
                         gen_cfg["thinkingConfig"] = self._thinking_config()
@@ -273,43 +292,67 @@ class GeminiProvider:
                         "contents": [{"role": "user", "parts": self._user_parts(req)}],
                         "generationConfig": gen_cfg,
                     }
-                    url = f"{GEMINI_API_BASE}/models/{self.model}:streamGenerateContent"
-                    async with client.stream("POST", url, params={"alt": "sse"}, headers=headers, json=payload) as resp:
-                        if resp.status_code == 404 and attempt < 2 and await self._discover_model(client):
-                            continue
-                        if resp.status_code == 400 and use_thinking and attempt < 2:
-                            body = (await resp.aread()).decode("utf-8", errors="ignore")
-                            if "thinking" in body.lower():
-                                use_thinking = False
-                                continue
-                            raise self._map_status(resp.status_code, body)
-                        if resp.status_code >= 400:
-                            body = (await resp.aread()).decode("utf-8", errors="ignore")
-                            raise self._map_status(resp.status_code, body)
-                        async for line in resp.aiter_lines():
-                            if not line.startswith("data:"):
-                                continue
-                            raw = line[5:].strip()
-                            if not raw or raw == "[DONE]":
-                                continue
-                            data = json.loads(raw)
-                            candidates = data.get("candidates") or []
-                            if not candidates:
-                                block = (data.get("promptFeedback") or {}).get("blockReason")
-                                if block:
-                                    raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
-                                continue
-                            cand = candidates[0]
-                            parts = (cand.get("content") or {}).get("parts") or []
-                            for part in parts:
-                                if part.get("thought"):
+                    url = f"{GEMINI_API_BASE}/models/{model}:streamGenerateContent"
+                    try:
+                        async with client.stream("POST", url, params={"alt": "sse"}, headers=headers, json=payload) as resp:
+                            if resp.status_code == 400 and use_thinking:
+                                body = (await resp.aread()).decode("utf-8", errors="ignore")
+                                if "thinking" in body.lower():
+                                    use_thinking = False
                                     continue
-                                text = part.get("text")
-                                if text:
-                                    yield text
-                            if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
-                                raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
-                        return
+                                raise self._map_status(resp.status_code, body)
+                            if resp.status_code in (404, 429, 503):
+                                body = (await resp.aread()).decode("utf-8", errors="ignore")
+                                last_err = self._map_status(resp.status_code, body)
+                                tried.add(model)
+                                if fallback_queue is None:
+                                    fallback_queue = await self._discover_models(client, tried)
+                                next_model = next((m for m in fallback_queue if m not in tried), None)
+                                if next_model:
+                                    self.model = next_model
+                                    use_thinking = True
+                                    continue
+                                raise last_err
+                            if resp.status_code >= 400:
+                                body = (await resp.aread()).decode("utf-8", errors="ignore")
+                                raise self._map_status(resp.status_code, body)
+                            async for line in resp.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                raw = line[5:].strip()
+                                if not raw or raw == "[DONE]":
+                                    continue
+                                data = json.loads(raw)
+                                candidates = data.get("candidates") or []
+                                if not candidates:
+                                    block = (data.get("promptFeedback") or {}).get("blockReason")
+                                    if block:
+                                        raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+                                    continue
+                                cand = candidates[0]
+                                parts = (cand.get("content") or {}).get("parts") or []
+                                for part in parts:
+                                    if part.get("thought"):
+                                        continue
+                                    text = part.get("text")
+                                    if text:
+                                        yield text
+                                if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+                                    raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+                            return
+                    except httpx.TimeoutException as e:
+                        last_err = LLMError("LLM_TIMEOUT", "Không nhận được phản hồi kịp thời từ Gemini.")
+                        tried.add(model)
+                        if fallback_queue is None:
+                            fallback_queue = await self._discover_models(client, tried)
+                        next_model = next((m for m in fallback_queue if m not in tried), None)
+                        if next_model:
+                            self.model = next_model
+                            use_thinking = True
+                            continue
+                        raise last_err from e
+                if last_err:
+                    raise last_err
         except LLMError:
             raise
         except httpx.TimeoutException as e:
@@ -319,11 +362,14 @@ class GeminiProvider:
 
     async def summarize(self, transcript: list[tuple[str, str]]) -> MeetingSummary:
         headers = self._headers()
+        tried: set[str] = set()
+        fallback_queue: list[str] | None = None
         use_thinking = True
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
                 data = None
-                for attempt in range(3):
+                for _ in range(5):
+                    model = self.model
                     gen_cfg: dict = {
                         "maxOutputTokens": 8192,
                         "temperature": 0.2,
@@ -337,13 +383,22 @@ class GeminiProvider:
                         "contents": [{"role": "user", "parts": [{"text": f"<transcript>\n{format_transcript(transcript)}\n</transcript>"}]}],
                         "generationConfig": gen_cfg,
                     }
-                    url = f"{GEMINI_API_BASE}/models/{self.model}:generateContent"
+                    url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
                     resp = await client.post(url, headers=headers, json=payload)
-                    if resp.status_code == 404 and attempt < 2 and await self._discover_model(client):
-                        continue
-                    if resp.status_code == 400 and use_thinking and attempt < 2 and "thinking" in resp.text.lower():
+                    if resp.status_code == 400 and use_thinking and "thinking" in resp.text.lower():
                         use_thinking = False
                         continue
+                    if resp.status_code in (404, 429, 503):
+                        last_err = self._map_status(resp.status_code, resp.text)
+                        tried.add(model)
+                        if fallback_queue is None:
+                            fallback_queue = await self._discover_models(client, tried)
+                        next_model = next((m for m in fallback_queue if m not in tried), None)
+                        if next_model:
+                            self.model = next_model
+                            use_thinking = True
+                            continue
+                        raise last_err
                     if resp.status_code >= 400:
                         raise self._map_status(resp.status_code, resp.text)
                     data = resp.json()
