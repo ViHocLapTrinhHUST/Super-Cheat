@@ -264,7 +264,7 @@ function SettingsView(): React.JSX.Element {
     setKeyMsg(null)
     const r = await api<{ ok: boolean; code?: string; message?: string }>('/credentials/test', {
       method: 'POST',
-      body: JSON.stringify({ api_key: key.trim() || null })
+      body: JSON.stringify({ api_key: key.trim() || null, provider: s?.llm_provider })
     }).catch((e) => ({ ok: false, message: (e as Error).message }))
     setKeyMsg(r.ok ? { ok: true, text: 'Key hợp lệ.' } : { ok: false, text: r.message ?? 'Key không hợp lệ.' })
     setBusy(false)
@@ -338,13 +338,38 @@ function SettingsView(): React.JSX.Element {
       </section>
 
       <section className="card">
-        <h2>API key Claude</h2>
+        <h2>AI &amp; API key</h2>
+        <label className="fld">
+          <span>Nhà cung cấp AI</span>
+          <select
+            className="in"
+            value={s.llm_provider}
+            onChange={(e) => {
+              set('llm_provider', e.target.value as Settings['llm_provider'])
+              setKeyMsg(null)
+            }}
+          >
+            <option value="gemini">Gemini 2.5 Flash (Google AI Studio · có gói miễn phí)</option>
+            <option value="anthropic">Claude (Anthropic API)</option>
+          </select>
+        </label>
         <p className="muted">
-          {keyStatus?.saved ? `Đang dùng key đã lưu: ${keyStatus.masked}` : 'Chưa lưu key — app dùng ANTHROPIC_API_KEY hoặc `ant auth login` nếu có.'}
+          {keyStatus?.saved
+            ? `Đang dùng key đã lưu: ${keyStatus.masked}`
+            : s.llm_provider === 'gemini'
+              ? 'Chưa lưu key — tạo key miễn phí tại aistudio.google.com/apikey rồi dán vào đây.'
+              : 'Chưa lưu key — app dùng ANTHROPIC_API_KEY hoặc `ant auth login` nếu có.'}
           {keyStatus && !keyStatus.encrypted && ' (Cảnh báo: hệ điều hành không hỗ trợ mã hoá, key được lưu dạng thường.)'}
         </p>
         <div className="row">
-          <input className="in grow" type="password" autoComplete="off" placeholder="sk-ant-…" value={key} onChange={(e) => setKey(e.target.value)} />
+          <input
+            className="in grow"
+            type="password"
+            autoComplete="off"
+            placeholder={s.llm_provider === 'gemini' ? 'AIza…' : 'sk-ant-…'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
           <button className="ghost" onClick={testKey} disabled={busy}>
             Kiểm tra
           </button>

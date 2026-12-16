@@ -30,7 +30,9 @@ def get_store() -> Store:
     global store
     if store is None:
         store = Store()
-        store.purge_older_than(settings_mod.load(store).retention_days)
+        loaded = settings_mod.load(store)
+        store.purge_older_than(loaded.retention_days)
+        llm.set_provider_name(loaded.llm_provider)
     return store
 
 
@@ -90,12 +92,13 @@ def _stt_ready() -> bool:
 
 @app.get("/api/v1/health")
 def health() -> dict:
+    get_store()
     return {
         "status": "ok",
-        "provider": os.getenv("SUPERCHEAT_LLM_PROVIDER", "anthropic"),
+        "provider": llm.active_provider_name(),
         "stt": os.getenv("SUPERCHEAT_STT", "whisper"),
         "stt_ready": _stt_ready(),
-        "model": "mock" if os.getenv("SUPERCHEAT_LLM_PROVIDER") == "mock" else os.getenv("SUPERCHEAT_MODEL", "claude-opus-5-5"),
+        "model": llm.active_model_name(),
     }
 
 
@@ -107,11 +110,14 @@ def get_settings() -> settings_mod.Settings:
 
 @app.put("/api/v1/settings", dependencies=auth)
 def put_settings(patch: settings_mod.SettingsPatch) -> settings_mod.Settings:
-    return settings_mod.save(get_store(), patch)
+    updated = settings_mod.save(get_store(), patch)
+    llm.set_provider_name(updated.llm_provider)
+    return updated
 
 
 class Credentials(BaseModel):
     api_key: str | None = Field(default=None, max_length=500)
+    provider: str | None = Field(default=None, max_length=32)
 
 
 @app.put("/api/v1/credentials", dependencies=auth)
@@ -123,7 +129,8 @@ def put_credentials(body: Credentials) -> dict:
 @app.post("/api/v1/credentials/test", dependencies=auth)
 async def test_credentials(body: Credentials) -> dict:
     try:
-        await llm.make_provider((body.api_key or "").strip() or None).check()
+        key = (body.api_key or "").strip() or None
+        await llm.make_provider(key, provider_name=body.provider).check()
         return {"ok": True}
     except LLMError as e:
         return {"ok": False, "code": e.code, "message": e.message}

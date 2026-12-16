@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
+import httpx
 from pydantic import BaseModel, Field
 
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, build_user_message, format_transcript
@@ -94,7 +96,11 @@ class AnthropicProvider:
         if isinstance(e, a.APIConnectionError):
             return LLMError("LLM_ERROR", "Không kết nối được tới nhà cung cấp.")
         if isinstance(e, a.AnthropicError):
+            if "Could not resolve authentication method" in str(e):
+                return LLMError("KEY_MISSING", "Chưa có API key Claude. Nhập key trong Cài đặt hoặc chuyển sang Gemini.")
             return LLMError("KEY_MISSING", str(e))
+        if "Could not resolve authentication method" in str(e):
+            return LLMError("KEY_MISSING", "Chưa có API key Claude. Nhập key trong Cài đặt hoặc chuyển sang Gemini.")
         return LLMError("LLM_ERROR", str(e))
 
     async def stream(self, req: AskRequest) -> AsyncIterator[str]:
@@ -144,6 +150,165 @@ class AnthropicProvider:
             raise self._map(e) from e
 
 
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
+_SUMMARY_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "overview": {"type": "STRING", "description": "2-4 câu tóm tắt cuộc họp"},
+        "key_points": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "action_items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "content": {"type": "STRING"},
+                    "owner": {"type": "STRING", "nullable": True},
+                    "due_hint": {"type": "STRING", "nullable": True},
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    "required": ["overview", "key_points", "action_items"],
+}
+
+
+class GeminiProvider:
+    """Google Gemini via the official Generative Language REST API (supports free-tier AI Studio keys)."""
+
+    def __init__(self, api_key: str | None = None, model: str | None = None):
+        self._api_key = (api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None
+        self.model = model or os.getenv("SUPERCHEAT_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise LLMError(
+                "KEY_MISSING",
+                "Chưa có API key Gemini. Tạo key miễn phí tại aistudio.google.com/apikey rồi nhập trong Cài đặt.",
+            )
+        return self._api_key
+
+    def _map_status(self, status_code: int, body_text: str) -> LLMError:
+        lower = body_text.lower()
+        if status_code in (401, 403) or (status_code == 400 and ("api_key_invalid" in lower or "api key not valid" in lower)):
+            return LLMError("KEY_INVALID", "API key Gemini không hợp lệ hoặc không có quyền dùng model này.")
+        if status_code == 429:
+            return LLMError("RATE_LIMITED", "Gemini đang giới hạn tốc độ (quota), thử lại sau ít giây.")
+        if status_code == 404:
+            return LLMError("LLM_ERROR", f"Không tìm thấy model Gemini `{self.model}`.")
+        return LLMError("LLM_ERROR", f"Lỗi từ Gemini (HTTP {status_code}).")
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-goog-api-key": self._require_key(), "Content-Type": "application/json"}
+
+    def _user_parts(self, req: AskRequest) -> list[dict]:
+        text = build_user_message(req.question, req.language, req.role, req.transcript)
+        if not req.screenshot_jpeg_b64:
+            return [{"text": text}]
+        return [
+            {"inline_data": {"mime_type": "image/jpeg", "data": req.screenshot_jpeg_b64}},
+            {"text": "Ảnh trên là màn hình hiện tại của người dùng trong cuộc họp.\n" + text},
+        ]
+
+    async def stream(self, req: AskRequest) -> AsyncIterator[str]:
+        headers = self._headers()
+        url = f"{GEMINI_API_BASE}/models/{self.model}:streamGenerateContent"
+        payload = {
+            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": self._user_parts(req)}],
+            "generationConfig": {"maxOutputTokens": 2048, "temperature": 0.4},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+                async with client.stream("POST", url, params={"alt": "sse"}, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="ignore")
+                        raise self._map_status(resp.status_code, body)
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        data = json.loads(raw)
+                        candidates = data.get("candidates") or []
+                        if not candidates:
+                            block = (data.get("promptFeedback") or {}).get("blockReason")
+                            if block:
+                                raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+                            continue
+                        cand = candidates[0]
+                        parts = (cand.get("content") or {}).get("parts") or []
+                        for part in parts:
+                            text = part.get("text")
+                            if text:
+                                yield text
+                        if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+                            raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Không nhận được phản hồi kịp thời từ Gemini.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+
+    async def summarize(self, transcript: list[tuple[str, str]]) -> MeetingSummary:
+        headers = self._headers()
+        url = f"{GEMINI_API_BASE}/models/{self.model}:generateContent"
+        payload = {
+            "system_instruction": {"parts": [{"text": SUMMARY_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": f"<transcript>\n{format_transcript(transcript)}\n</transcript>"}]}],
+            "generationConfig": {
+                "maxOutputTokens": 8192,
+                "temperature": 0.2,
+                "responseMimeType": "application/json",
+                "responseSchema": _SUMMARY_SCHEMA,
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code >= 400:
+                    raise self._map_status(resp.status_code, resp.text)
+                data = resp.json()
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Không nhận được tóm tắt kịp thời từ Gemini.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        raw_json = "".join(p.get("text", "") for p in parts).strip()
+        if not raw_json:
+            raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
+        try:
+            return MeetingSummary.model_validate_json(raw_json)
+        except Exception as e:  # noqa: BLE001
+            raise LLMError("LLM_ERROR", "Gemini trả về định dạng tóm tắt không hợp lệ.") from e
+
+    async def check(self) -> None:
+        """Validate the Gemini API key without spending tokens."""
+        headers = self._headers()
+        url = f"{GEMINI_API_BASE}/models/{self.model}"
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=10.0)) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code >= 400:
+                    raise self._map_status(resp.status_code, resp.text)
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Không kết nối kịp tới Gemini để kiểm tra key.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+
+
 class MockProvider:
     """Deterministic provider for development without a key and for tests."""
 
@@ -179,6 +344,7 @@ class MockProvider:
 
 
 _api_key: str | None = os.getenv("SUPERCHEAT_API_KEY") or None
+_provider_name: str = "gemini"
 _provider: LLMProvider | None = None
 
 
@@ -188,14 +354,44 @@ def set_api_key(key: str | None) -> None:
     _provider = None
 
 
+def set_provider_name(name: str) -> None:
+    global _provider_name, _provider
+    normalized = (name or "gemini").lower()
+    if normalized != _provider_name:
+        _provider_name = normalized
+        _provider = None
+
+
+def active_provider_name() -> str:
+    env = (os.getenv("SUPERCHEAT_LLM_PROVIDER") or "").strip().lower()
+    return env or _provider_name
+
+
+def active_model_name() -> str:
+    name = active_provider_name()
+    if name == "mock":
+        return "mock"
+    if name == "gemini":
+        return os.getenv("SUPERCHEAT_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+    return os.getenv("SUPERCHEAT_MODEL", "claude-opus-5-5")
+
+
+def _build_provider(name: str, api_key: str | None) -> LLMProvider:
+    if name == "mock":
+        return MockProvider()
+    if name == "gemini":
+        return GeminiProvider(api_key=api_key)
+    return AnthropicProvider(api_key=api_key)
+
+
 def get_provider() -> LLMProvider:
     global _provider
     if _provider is None:
-        name = os.getenv("SUPERCHEAT_LLM_PROVIDER", "anthropic").lower()
-        _provider = MockProvider() if name == "mock" else AnthropicProvider(api_key=_api_key)
+        _provider = _build_provider(active_provider_name(), _api_key)
     return _provider
 
 
-def make_provider(api_key: str | None = None) -> LLMProvider:
-    name = os.getenv("SUPERCHEAT_LLM_PROVIDER", "anthropic").lower()
-    return MockProvider() if name == "mock" else AnthropicProvider(api_key=api_key or _api_key)
+def make_provider(api_key: str | None = None, provider_name: str | None = None) -> LLMProvider:
+    env = (os.getenv("SUPERCHEAT_LLM_PROVIDER") or "").strip().lower()
+    name = env or (provider_name or _provider_name).lower()
+    return _build_provider(name, api_key if api_key is not None else _api_key)
