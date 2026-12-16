@@ -1,72 +1,102 @@
-# SuperCheat – AI Meeting Copilot
+# SuperCheat – Real-Time AI Meeting & Interview Copilot
 
-Overlay desktop (Windows/macOS) nghe cuộc họp, chép lời và gợi ý câu trả lời bằng LLM.
-Thiết kế đầy đủ: https://claude.ai/artifact/N68jzPSZ1P5VAUK1Aza5wa · Spec: [`specs/`](specs/)
+An always-on-top, stealth desktop overlay (Windows / macOS) that listens to your meeting in real time, transcribes both sides locally with Whisper, detects questions automatically, and streams concise AI-generated answers in under a second.
 
+---
+
+## Features
+
+- **Live Meeting Transcription (100% Local STT):** Captures system audio (`Them`) and your microphone (`Me`) using bundled `faster-whisper` models (`base` for instant live preview, `small` for accurate finals). Audio never leaves your machine.
+- **Ultra-Fast AI Answers:** Supports multiple LLM providers out of the box:
+  - **Groq (`llama-3.3-70b-versatile` + `llama-4-scout` vision)** — recommended, **~0.3–0.6s** response time, free tier available.
+  - **Google Gemini (`gemini-flash-lite-latest`)** — free tier via Google AI Studio with automatic multi-model fallback.
+  - **Anthropic Claude** — supported via official SDK.
+- **Quick Ask:** Type questions, save frequently used prompts for **1-click** answers, and click any detected question directly from the **Live Transcript** list.
+- **Stealth Overlay:** Enabled with OS content protection by default (`SetWindowDisplayAffinity` / `setContentProtection`), making the overlay **invisible in screen shares and screenshots** (Zoom, Google Meet, Microsoft Teams, Snipping Tool).
+- **Meeting History & Summaries:** Encrypted local SQLite storage with full-text search, automatic post-meeting summaries & action items, and 1-click Markdown export.
+
+---
+
+## Quick Start (For End Users – Windows)
+
+> **No coding or Python/Node setup required.** The Windows installer bundles the app, local Python sidecar, and offline Whisper speech-to-text models (~773 MB).
+
+### 1. Download & Install
+1. Go to the [**Releases**](https://github.com/ViHocLapTrinhHUST/Super-Cheat/releases) page of this repository.
+2. Download **`SuperCheat-Setup-0.1.0.exe`** and run it.
+   - *(If Windows SmartScreen shows a warning for an unsigned installer, click **More info → Run anyway**.)*
+
+### 2. Add a Free AI API Key (Recommended: Groq)
+1. Create a free API key at **[console.groq.com/keys](https://console.groq.com/keys)** (`gsk_...`).
+   - *(Alternatively, create a free Gemini key at **[aistudio.google.com/apikey](https://aistudio.google.com/apikey)** or use a Claude API key.)*
+2. Open **SuperCheat** → click the **⚙ Settings** icon → **AI & API Key**.
+3. Select **Groq · Llama 3.3 70B (Ultra-fast ~0.4s · free tier)**.
+4. Paste your API key → click **Test** → **Save**.
+
+### 3. Start a Live Session
+- Click **Live → Start Listening**.
+- Use headphones so system audio (`Them`) and microphone (`Me`) stay cleanly separated.
+- **Tip for fastest speed (~0.4s):** Keep **Use screen capture as context** turned **OFF** unless you need the AI to read code or slides on your screen.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl + Shift + Space` | Toggle overlay visibility without stealing focus (customizable in Settings) |
+| `Enter` | Submit question in Quick Ask (`Shift + Enter` for a new line) |
+| `Esc` | Stop streaming answer, or hide overlay if idle |
+| `Alt + ↑` / `Alt + ↓` | Navigate previous / next answer in Quick Ask |
+
+---
+
+## Project Structure
+
+```text
+apps/
+  desktop/   Electron + React + TypeScript (overlay, history, settings, tray)
+  sidecar/   FastAPI local backend on 127.0.0.1 (Groq / Gemini / Claude, faster-whisper STT, encrypted SQLite)
+specs/       Product specs, architecture plans, and task lists
 ```
-apps/desktop   Electron + React + TypeScript (overlay, main process)
-apps/sidecar   FastAPI trên 127.0.0.1 (LLM, STT faster-whisper, lịch sử SQLite mã hoá)
-specs/         constitution + spec/plan/tasks cho từng tính năng (SDD)
-```
 
-## Chạy lần đầu
+---
 
-Cần Python 3.11+ và Node.js 20+.
+## Development & Building from Source
 
-```bash
-# sidecar
+### Prerequisites
+- **Python 3.11+**
+- **Node.js 20+**
+
+### Run in Development Mode
+```powershell
+# 1. Setup Python sidecar
 cd apps/sidecar
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt     # macOS: .venv/bin/python
-.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pytest -q
 
-# desktop
-cd ../desktop
+# 2. Setup & run Desktop app
+cd ..\desktop
 npm install
-npm run dev:mock      # không cần API key, trả lời giả lập
-npm run dev           # dùng Claude
+npm run dev        # live mode (configure API key in Settings)
+# or:
+npm run dev:mock   # mock LLM mode (no API key needed)
 ```
 
-`npm run dev` dùng Claude qua SDK `anthropic`. Credential:
-
-```bash
-ant auth login        # hoặc đặt biến môi trường ANTHROPIC_API_KEY
-```
-
-Đổi model bằng `SUPERCHEAT_MODEL` (mặc định `claude-opus-5-5`, effort `low` để ưu tiên tốc độ).
-
-## Tính năng
-
-- **Họp:** chép lời micro (“Tôi”) và âm thanh loa (“Họ”) bằng Whisper chạy trên máy, tự nhận câu hỏi của người khác và stream gợi ý trả lời; hỏi tiếp trong ngữ cảnh; tuỳ chọn gửi ảnh màn hình làm ngữ cảnh.
-- **Hỏi nhanh:** gõ câu hỏi, trả lời stream.
-- **Lịch sử:** tóm tắt + việc cần làm sau mỗi buổi, tìm kiếm, xuất Markdown, xoá.
-- **Cài đặt:** ngôn ngữ, vai trò, tự trả lời, phím tắt, độ đậm overlay, mô hình Whisper, API key (lưu bằng kho bảo mật OS), thời gian lưu dữ liệu.
-- **Riêng tư:** phải xác nhận đã thông báo người tham gia; không lưu âm thanh; transcript mã hoá; overlay ẩn khỏi chia sẻ màn hình.
-
-Bản cài có sẵn mô hình Whisper `small` (câu chốt) và `base` (chữ hiện trực tiếp khi đang nói), không cần tải thêm. Khi chạy dev, lần đầu sẽ tải về `apps/sidecar/models`. Đặt `SUPERCHEAT_DEBUG=1` để xem thời gian từng bước STT.
-
-## Đóng gói bản cài (Windows)
-
-```bash
+### Build Windows Installer (`.exe`)
+```powershell
 cd apps/desktop
-npm run build:sidecar   # PyInstaller -> apps/sidecar/dist/supercheat-sidecar + dist/models
-npm run dist            # -> release/SuperCheat-Setup-0.1.0.exe
+npm run build:sidecar   # PyInstaller bundle + Whisper models -> apps/sidecar/dist/
+npm run dist            # Electron NSIS installer -> apps/desktop/release/SuperCheat-Setup-0.1.0.exe
 ```
 
-macOS: `npm run dist:mac` trên máy Mac (sidecar cũng phải build trên Mac). Bản cài chưa ký số nên Windows SmartScreen sẽ hỏi “Run anyway”.
+For macOS, run `npm run dist:mac` on a Mac (sidecar must also be built on macOS).
 
-## Phím tắt
+---
 
-| Phím | Việc |
-|---|---|
-| `Ctrl+Shift+Space` | Ẩn / hiện overlay (không lấy focus của app họp; đổi được trong Cài đặt) |
-| `Enter` | Gửi câu hỏi (`Shift+Enter` xuống dòng) |
-| `Esc` | Dừng câu trả lời đang chạy; nếu không có thì ẩn overlay |
-| `Alt+↑` / `Alt+↓` | Xem câu hỏi trước / sau |
+## Privacy & Security
 
-Overlay bật content protection nên **không hiện khi chia sẻ màn hình hay chụp màn hình** (Windows 10 2004+ / macOS).
-
-## Quy ước
-
-- Nhánh `feat/<task-wbs>-<ten>`; PR cần 1 review + test xanh.
-- Test đặt tên theo AC: `test_US_02_AC1_...` (xem `specs/constitution.md`).
+- **Zero audio recording:** Audio streams are processed in memory and discarded immediately.
+- **Local encryption:** API keys are stored via the OS keychain (`safeStorage`), and meeting transcripts/Q&A are encrypted in a local SQLite database.
+- **Consent prompt:** Requires confirming participant notice before starting a live session.
