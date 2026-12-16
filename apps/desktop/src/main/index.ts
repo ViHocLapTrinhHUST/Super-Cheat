@@ -81,7 +81,7 @@ function setHotkey(next: string): { ok: boolean; hotkey: string; error?: string 
   }
   if (!ok) {
     if (prev) globalShortcut.register(prev, toggleOverlay)
-    return { ok: false, hotkey: prev, error: `Không đăng ký được ${next} (sai cú pháp hoặc app khác đang dùng).` }
+    return { ok: false, hotkey: prev, error: `Could not register ${next} (invalid syntax or in use by another app).` }
   }
   hotkey = next
   return { ok: true, hotkey }
@@ -206,11 +206,11 @@ function createTray(): void {
   tray.setToolTip('SuperCheat')
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Hiện / ẩn overlay', click: toggleOverlay },
-      { label: 'Lịch sử cuộc họp', click: () => openManager('history') },
-      { label: 'Cài đặt', click: () => openManager('settings') },
+      { label: 'Show / Hide Overlay', click: toggleOverlay },
+      { label: 'Meeting History', click: () => openManager('history') },
+      { label: 'Settings', click: () => openManager('settings') },
       { type: 'separator' },
-      { label: 'Thoát SuperCheat', click: () => app.quit() }
+      { label: 'Quit SuperCheat', click: () => app.quit() }
     ])
   )
   tray.on('click', toggleOverlay)
@@ -327,7 +327,7 @@ if (app.isPackaged) {
   app.setPath('userData', join(app.getPath('appData'), 'SuperCheat'))
 }
 if (!app.requestSingleInstanceLock()) {
-  console.error('SuperCheat đang chạy rồi (overlay đã được hiện lại). Tắt bản cũ trước nếu muốn chạy bản mới.')
+  console.error('SuperCheat is already running (overlay shown). Close the existing instance first.')
   app.quit()
 } else {
   app.whenReady().then(async () => {

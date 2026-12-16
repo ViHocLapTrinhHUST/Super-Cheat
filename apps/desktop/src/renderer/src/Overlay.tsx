@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getSettings, prettyHotkey, waitForHealth, type Settings } from './api'
-import LivePanel from './LivePanel'
+import LivePanel, { type LiveQuestion } from './LivePanel'
 import QuickAsk from './QuickAsk'
 
 export default function Overlay(): React.JSX.Element {
@@ -9,6 +9,7 @@ export default function Overlay(): React.JSX.Element {
   const [mode, setMode] = useState<'live' | 'ask'>('live')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [hotkey, setHotkey] = useState('')
+  const [liveQuestions, setLiveQuestions] = useState<LiveQuestion[]>([])
 
   const loadSettings = (): void => {
     getSettings()
@@ -41,35 +42,35 @@ export default function Overlay(): React.JSX.Element {
       <header>
         <span className={`dot ${ready}`} />
         <b>SuperCheat</b>
-        <small>{ready === 'ok' ? health : ready === 'starting' ? 'đang khởi động…' : 'sidecar lỗi'}</small>
+        <small>{ready === 'ok' ? health : ready === 'starting' ? 'starting…' : 'sidecar error'}</small>
         <nav className="tabs" role="tablist">
           <button role="tab" aria-selected={mode === 'live'} onClick={() => setMode('live')}>
-            Họp
+            Live
           </button>
           <button role="tab" aria-selected={mode === 'ask'} onClick={() => setMode('ask')}>
-            Hỏi nhanh
+            Quick Ask
           </button>
         </nav>
-        <button className="icon" title="Lịch sử" onClick={() => window.supercheat.openManager('history')}>
+        <button className="icon" title="History" onClick={() => window.supercheat.openManager('history')}>
           ☰
         </button>
-        <button className="icon" title="Cài đặt" onClick={() => window.supercheat.openManager('settings')}>
+        <button className="icon" title="Settings" onClick={() => window.supercheat.openManager('settings')}>
           ⚙
         </button>
-        <button className="icon" title="Ẩn (Esc)" onClick={() => window.supercheat.hide()}>
+        <button className="icon" title="Hide (Esc)" onClick={() => window.supercheat.hide()}>
           ×
         </button>
       </header>
 
       {/* Keep the live panel mounted while switching tabs so a running session is not interrupted. */}
       <div className="pane" hidden={mode !== 'live'}>
-        <LivePanel ready={ready === 'ok'} settings={settings} />
+        <LivePanel ready={ready === 'ok'} settings={settings} onLiveQuestions={setLiveQuestions} />
       </div>
       <div className="pane" hidden={mode !== 'ask'}>
-        <QuickAsk ready={ready === 'ok'} />
+        <QuickAsk ready={ready === 'ok'} liveQuestions={liveQuestions} />
       </div>
 
-      <footer>{hotkey || 'Ctrl+Shift+Space'} ẩn/hiện · Esc dừng/ẩn</footer>
+      <footer>{hotkey || 'Ctrl+Shift+Space'} toggle · Esc stop/hide</footer>
     </div>
   )
 }

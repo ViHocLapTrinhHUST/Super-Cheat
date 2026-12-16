@@ -88,7 +88,7 @@ export async function waitForHealth(timeoutMs = 20000): Promise<{ provider: stri
     } catch {
       /* sidecar still starting */
     }
-    if (Date.now() > until) throw new Error('Sidecar không khởi động được')
+    if (Date.now() > until) throw new Error('Sidecar failed to start')
     await new Promise((r) => setTimeout(r, 300))
   }
 }
@@ -126,7 +126,7 @@ export async function ask(question: string, signal: AbortSignal, ev: AskEvents):
     signal
   })
   if (!res.ok || !res.body) {
-    ev.onError({ code: `HTTP_${res.status}`, message: 'Sidecar từ chối yêu cầu.' })
+    ev.onError({ code: `HTTP_${res.status}`, message: 'Sidecar rejected the request.' })
     return
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -153,7 +153,7 @@ export async function ask(question: string, signal: AbortSignal, ev: AskEvents):
   }
 }
 
-export const fmtSeconds = (ms: number): string => (ms / 1000).toFixed(1).replace('.', ',') + ' s'
+export const fmtSeconds = (ms: number): string => (ms / 1000).toFixed(1) + ' s'
 
 export const fmtClock = (ms: number): string => {
   const s = Math.floor(ms / 1000)

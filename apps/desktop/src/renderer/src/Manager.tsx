@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiKeyStatus } from '../../preload'
 import { api, fmtClock, fmtSeconds, getSettings, prettyHotkey, putSettings, toAccelerator, waitForHealth, type SessionDetail, type SessionRow, type Settings } from './api'
 
-const WHO = { me: 'Tôi', them: 'Họ' } as const
+const WHO = { me: 'Me', them: 'Them' } as const
 const viewFromHash = (): 'history' | 'settings' => (location.hash.includes('settings') ? 'settings' : 'history')
 
 export default function Manager(): React.JSX.Element {
@@ -19,13 +19,13 @@ export default function Manager(): React.JSX.Element {
       <aside>
         <b className="brand">SuperCheat</b>
         <button aria-current={view === 'history'} onClick={() => setView('history')}>
-          Lịch sử
+          History
         </button>
         <button aria-current={view === 'settings'} onClick={() => setView('settings')}>
-          Cài đặt
+          Settings
         </button>
       </aside>
-      <main>{!ready ? <p className="muted">Đang kết nối…</p> : view === 'history' ? <History /> : <SettingsView />}</main>
+      <main>{!ready ? <p className="muted">Connecting…</p> : view === 'history' ? <History /> : <SettingsView />}</main>
     </div>
   )
 }
@@ -81,7 +81,7 @@ function History(): React.JSX.Element {
       await api(`/sessions/${sel}/summary`, { method: 'POST' })
       await loadDetail(sel)
     } catch (e) {
-      setMsg(`Không tạo được tóm tắt: ${(e as Error).message}`)
+      setMsg(`Failed to generate summary: ${(e as Error).message}`)
     }
     setBusy('')
   }
@@ -90,7 +90,7 @@ function History(): React.JSX.Element {
     if (!sel) return
     const md = await api<string>(`/sessions/${sel}/export`)
     await navigator.clipboard.writeText(md).catch(() => undefined)
-    setMsg('Đã sao chép biên bản dạng Markdown.')
+    setMsg('Copied meeting notes as Markdown.')
   }
 
   const del = async (): Promise<void> => {
@@ -102,15 +102,15 @@ function History(): React.JSX.Element {
     await load()
   }
 
-  const dur = (s: SessionRow): string => (s.ended_at ? `${Math.max(1, Math.round((s.ended_at - s.started_at) / 60))} phút` : 'đang diễn ra')
+  const dur = (s: SessionRow): string => (s.ended_at ? `${Math.max(1, Math.round((s.ended_at - s.started_at) / 60))} min` : 'live')
   const date = (t: number): string =>
-    new Date(t * 1000).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    new Date(t * 1000).toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
   return (
     <div className="hist">
       <div className="list">
-        <input className="in" type="search" placeholder="Tìm trong transcript…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {list.length === 0 && <p className="muted">{q ? 'Không có kết quả.' : 'Chưa có cuộc họp nào. Bắt đầu nghe từ overlay.'}</p>}
+        <input className="in" type="search" placeholder="Search transcripts…" value={q} onChange={(e) => setQ(e.target.value)} />
+        {list.length === 0 && <p className="muted">{q ? 'No matching sessions.' : 'No meetings yet. Start listening from the overlay.'}</p>}
         {list.map((s) => (
           <button key={s.id} className={`li ${s.id === sel ? 'on' : ''}`} onClick={() => setSel(s.id)}>
             <b>{s.title}</b>
@@ -128,41 +128,41 @@ function History(): React.JSX.Element {
 
       <div className="detail">
         {!detail ? (
-          <p className="muted">Chọn một cuộc họp để xem.</p>
+          <p className="muted">Select a meeting to view details.</p>
         ) : (
           <>
             <h1>{detail.title}</h1>
             <p className="muted">
-              {date(detail.started_at)} · {dur(detail)} · {detail.segments.length} câu thoại · {detail.qa.length} câu trả lời
+              {date(detail.started_at)} · {dur(detail)} · {detail.segments.length} utterances · {detail.qa.length} Q&amp;A
             </p>
             <div className="row">
               <button className="primary" onClick={exportMd}>
-                Sao chép Markdown
+                Copy Markdown
               </button>
               <button className="ghost" onClick={regen} disabled={busy === 'summary' || detail.status === 'summarizing' || !detail.segments.length}>
-                {busy === 'summary' || detail.status === 'summarizing' ? 'Đang tóm tắt…' : detail.summary ? 'Tạo lại tóm tắt' : 'Tạo tóm tắt'}
+                {busy === 'summary' || detail.status === 'summarizing' ? 'Summarizing…' : detail.summary ? 'Regenerate Summary' : 'Generate Summary'}
               </button>
               {confirmDel ? (
                 <>
                   <button className="danger" onClick={del}>
-                    Xoá vĩnh viễn
+                    Delete Permanently
                   </button>
                   <button className="ghost" onClick={() => setConfirmDel(false)}>
-                    Huỷ
+                    Cancel
                   </button>
                 </>
               ) : (
                 <button className="ghost" onClick={() => setConfirmDel(true)}>
-                  Xoá phiên
+                  Delete Session
                 </button>
               )}
             </div>
             {msg && <p className="note">{msg}</p>}
-            {detail.status === 'summary_failed' && !detail.summary && <p className="note err">Tạo tóm tắt thất bại. Kiểm tra API key rồi bấm “Tạo tóm tắt”.</p>}
+            {detail.status === 'summary_failed' && !detail.summary && <p className="note err">Summary failed. Check your API key and click “Generate Summary”.</p>}
 
             {detail.summary && (
               <section className="card">
-                <h2>Tóm tắt</h2>
+                <h2>Summary</h2>
                 <p>{detail.summary.overview}</p>
                 {detail.summary.key_points.length > 0 && (
                   <ul>
@@ -173,7 +173,7 @@ function History(): React.JSX.Element {
                 )}
                 {detail.summary.action_items.length > 0 && (
                   <>
-                    <h3>Việc cần làm</h3>
+                    <h3>Action Items</h3>
                     {detail.summary.action_items.map((a, i) => (
                       <label key={i} className="todo">
                         <input type="checkbox" checked={!!done[i]} onChange={(e) => setDone({ ...done, [i]: e.target.checked })} />
@@ -191,7 +191,7 @@ function History(): React.JSX.Element {
 
             {detail.qa.length > 0 && (
               <section className="card">
-                <h2>Hỏi đáp</h2>
+                <h2>Q&amp;A</h2>
                 {detail.qa.map((a) => (
                   <div key={a.id} className={`qa ${a.pinned ? 'pinned' : ''}`}>
                     <p className="q">
@@ -200,9 +200,9 @@ function History(): React.JSX.Element {
                     </p>
                     <p className="a">{a.answer}</p>
                     <small className="muted">
-                      {a.source === 'auto' ? 'tự động' : 'hỏi tay'}
+                      {a.source === 'auto' ? 'auto' : 'manual'}
                       {a.first_token_ms != null && ` · ${fmtSeconds(a.first_token_ms)}`}
-                      {a.used_screen && ' · có ngữ cảnh màn hình'}
+                      {a.used_screen && ' · screen context'}
                       {a.model && ` · ${a.model}`}
                     </small>
                   </div>
@@ -212,7 +212,7 @@ function History(): React.JSX.Element {
 
             <section className="card">
               <h2>Transcript</h2>
-              {detail.segments.length === 0 && <p className="muted">Không có lời thoại nào.</p>}
+              {detail.segments.length === 0 && <p className="muted">No transcript entries.</p>}
               {detail.segments.map((g) => (
                 <p key={g.id} className={`tl ${g.speaker} ${g.is_question ? 'q' : ''}`}>
                   <code>{fmtClock(g.start_ms)}</code> <b>{WHO[g.speaker]}</b> {g.text}
@@ -246,7 +246,7 @@ function SettingsView(): React.JSX.Element {
     setS(next)
     if ('hide_from_share' in patch) window.supercheat.setHideFromShare(next.hide_from_share)
     window.supercheat.notifySettingsChanged()
-    setSaved('Đã lưu')
+    setSaved('Saved')
     window.setTimeout(() => setSaved(''), 1200)
   }
 
@@ -266,7 +266,7 @@ function SettingsView(): React.JSX.Element {
       method: 'POST',
       body: JSON.stringify({ api_key: key.trim() || null, provider: s?.llm_provider })
     }).catch((e) => ({ ok: false, message: (e as Error).message }))
-    setKeyMsg(r.ok ? { ok: true, text: 'Key hợp lệ.' } : { ok: false, text: r.message ?? 'Key không hợp lệ.' })
+    setKeyMsg(r.ok ? { ok: true, text: 'API key is valid.' } : { ok: false, text: r.message ?? 'Invalid API key.' })
     setBusy(false)
   }
 
@@ -275,72 +275,72 @@ function SettingsView(): React.JSX.Element {
     await window.supercheat.setApiKey(value)
     setKeyStatus(await window.supercheat.apiKeyStatus())
     setKey('')
-    setKeyMsg({ ok: true, text: value ? 'Đã lưu key vào kho bảo mật của hệ điều hành.' : 'Đã xoá key.' })
+    setKeyMsg({ ok: true, text: value ? 'API key saved securely to OS keychain.' : 'API key removed.' })
     setBusy(false)
   }
 
-  if (!s) return <p className="muted">Đang tải…</p>
+  if (!s) return <p className="muted">Loading…</p>
 
   return (
     <div className="settings">
       <h1>
-        Cài đặt <small className="saved">{saved}</small>
+        Settings <small className="saved">{saved}</small>
       </h1>
 
       <section className="card">
-        <h2>Trợ lý</h2>
+        <h2>Assistant</h2>
         <label className="fld">
-          <span>Ngôn ngữ cuộc họp</span>
+          <span>Meeting &amp; Answer Language</span>
           <select className="in" value={s.language} onChange={(e) => set('language', e.target.value as Settings['language'])}>
-            <option value="auto">Tự nhận (Tiếng Việt / English)</option>
-            <option value="vi">Tiếng Việt</option>
-            <option value="en">English</option>
+            <option value="en">English (recommended)</option>
+            <option value="auto">Auto-detect (English / Vietnamese)</option>
+            <option value="vi">Vietnamese</option>
           </select>
         </label>
         <label className="fld">
-          <span>Vai trò của bạn (đưa vào prompt)</span>
+          <span>Your Role (added to prompt)</span>
           <textarea
             className="in"
             rows={3}
             maxLength={1000}
-            placeholder="Ví dụ: Ứng viên Backend Intern, biết Java Spring, PostgreSQL, Docker. Trả lời ngắn, có ví dụ."
+            placeholder="e.g. Backend Engineer candidate skilled in Java Spring, PostgreSQL, Docker. Keep answers concise with examples."
             value={s.role_prompt}
             onChange={(e) => set('role_prompt', e.target.value)}
           />
         </label>
-        <Toggle label="Tự động trả lời khi phát hiện câu hỏi của người khác" on={s.auto_answer} set={(v) => set('auto_answer', v)} />
-        <Toggle label="Dùng ảnh màn hình làm ngữ cảnh (mặc định cho phiên mới)" on={s.screen_context} set={(v) => set('screen_context', v)} />
+        <Toggle label="Auto-answer when a question from others is detected" on={s.auto_answer} set={(v) => set('auto_answer', v)} />
+        <Toggle label="Use screen capture as context (default for new sessions)" on={s.screen_context} set={(v) => set('screen_context', v)} />
       </section>
 
       <section className="card">
         <h2>Overlay</h2>
-        <Toggle label="Ẩn overlay khỏi chia sẻ màn hình và ảnh chụp màn hình" on={s.hide_from_share} set={(v) => set('hide_from_share', v)} />
+        <Toggle label="Hide overlay from screen sharing and screenshots" on={s.hide_from_share} set={(v) => set('hide_from_share', v)} />
         <label className="fld">
-          <span>Độ đậm nền overlay · {Math.round(s.opacity * 100)} %</span>
+          <span>Overlay opacity · {Math.round(s.opacity * 100)}%</span>
           <input type="range" min={0.4} max={1} step={0.02} value={s.opacity} onChange={(e) => set('opacity', Number(e.target.value))} />
         </label>
         <HotkeyField />
-        <p className="muted">Esc dừng câu trả lời đang chạy hoặc ẩn overlay.</p>
+        <p className="muted">Press Esc to stop streaming or hide the overlay.</p>
       </section>
 
       <section className="card">
-        <h2>Nhận dạng giọng nói</h2>
+        <h2>Speech-to-Text</h2>
         <label className="fld">
-          <span>Mô hình Whisper (chạy trên máy, không gửi âm thanh đi)</span>
+          <span>Whisper model (runs locally, audio never leaves your device)</span>
           <select className="in" value={s.whisper_model} onChange={(e) => set('whisper_model', e.target.value as Settings['whisper_model'])}>
-            <option value="tiny">tiny · nhanh nhất, kém chính xác</option>
-            <option value="base">base · nhanh</option>
-            <option value="small">small · cân bằng (khuyên dùng)</option>
-            <option value="medium">medium · chính xác hơn, cần CPU mạnh</option>
+            <option value="tiny">tiny · fastest, lower accuracy</option>
+            <option value="base">base · fast</option>
+            <option value="small">small · balanced (recommended)</option>
+            <option value="medium">medium · higher accuracy, needs strong CPU</option>
           </select>
         </label>
-        <p className="muted">Đổi mô hình có hiệu lực từ phiên họp tiếp theo; lần đầu sẽ tải mô hình về.</p>
+        <p className="muted">Model changes take effect on the next meeting session.</p>
       </section>
 
       <section className="card">
-        <h2>AI &amp; API key</h2>
+        <h2>AI &amp; API Key</h2>
         <label className="fld">
-          <span>Nhà cung cấp AI</span>
+          <span>AI Provider</span>
           <select
             className="in"
             value={s.llm_provider}
@@ -349,17 +349,17 @@ function SettingsView(): React.JSX.Element {
               setKeyMsg(null)
             }}
           >
-            <option value="gemini">Gemini Flash (Google AI Studio · có gói miễn phí)</option>
+            <option value="gemini">Gemini Flash (Google AI Studio · free tier)</option>
             <option value="anthropic">Claude (Anthropic API)</option>
           </select>
         </label>
         <p className="muted">
           {keyStatus?.saved
-            ? `Đang dùng key đã lưu: ${keyStatus.masked}`
+            ? `Using saved key: ${keyStatus.masked}`
             : s.llm_provider === 'gemini'
-              ? 'Chưa lưu key — tạo key miễn phí tại aistudio.google.com/apikey rồi dán vào đây.'
-              : 'Chưa lưu key — app dùng ANTHROPIC_API_KEY hoặc `ant auth login` nếu có.'}
-          {keyStatus && !keyStatus.encrypted && ' (Cảnh báo: hệ điều hành không hỗ trợ mã hoá, key được lưu dạng thường.)'}
+              ? 'No key saved — create a free key at aistudio.google.com/apikey and paste it here.'
+              : 'No key saved — falls back to ANTHROPIC_API_KEY if set.'}
+          {keyStatus && !keyStatus.encrypted && ' (Warning: OS encryption unavailable, key stored as plain text.)'}
         </p>
         <div className="row">
           <input
@@ -371,14 +371,14 @@ function SettingsView(): React.JSX.Element {
             onChange={(e) => setKey(e.target.value)}
           />
           <button className="ghost" onClick={testKey} disabled={busy}>
-            Kiểm tra
+            Test
           </button>
           <button className="primary" onClick={() => saveKey(key.trim())} disabled={busy || !key.trim()}>
-            Lưu
+            Save
           </button>
           {keyStatus?.saved && (
             <button className="ghost" onClick={() => saveKey(null)} disabled={busy}>
-              Xoá key
+              Remove
             </button>
           )}
         </div>
@@ -386,9 +386,9 @@ function SettingsView(): React.JSX.Element {
       </section>
 
       <section className="card">
-        <h2>Quyền riêng tư</h2>
+        <h2>Privacy</h2>
         <label className="fld">
-          <span>Tự xoá cuộc họp cũ hơn (ngày)</span>
+          <span>Auto-delete meetings older than (days)</span>
           <input
             className="in narrow"
             type="number"
@@ -401,9 +401,9 @@ function SettingsView(): React.JSX.Element {
             }}
           />
         </label>
-        <p className="muted">Không lưu file âm thanh. Transcript, câu trả lời và tóm tắt được mã hoá trong cơ sở dữ liệu trên máy này.</p>
+        <p className="muted">Audio is never stored. Transcripts, answers, and summaries are encrypted locally on this machine.</p>
         <button className="ghost" onClick={() => window.supercheat.openDataFolder()}>
-          Mở thư mục dữ liệu
+          Open Data Folder
         </button>
       </section>
     </div>
@@ -429,17 +429,17 @@ function HotkeyField(): React.JSX.Element {
   const apply = async (accel: string): Promise<void> => {
     const r = await window.supercheat.setHotkey(accel)
     setCur(r.hotkey)
-    setMsg(r.ok ? { ok: true, text: `Đã đổi thành ${prettyHotkey(r.hotkey)}.` } : { ok: false, text: r.error ?? 'Không đổi được.' })
+    setMsg(r.ok ? { ok: true, text: `Updated to ${prettyHotkey(r.hotkey)}.` } : { ok: false, text: r.error ?? 'Failed to update.' })
   }
 
   return (
     <div className="fld">
-      <span>Phím tắt ẩn/hiện overlay</span>
+      <span>Toggle overlay hotkey</span>
       <div className="row">
         <input
           className="in grow"
           readOnly
-          value={rec ? 'Bấm tổ hợp phím mới… (Esc để huỷ)' : cur ? prettyHotkey(cur) : 'Chưa đăng ký được (app khác đang dùng) — bấm để chọn tổ hợp khác'}
+          value={rec ? 'Press new shortcut… (Esc to cancel)' : cur ? prettyHotkey(cur) : 'Not registered (in use) — click to set another'}
           onFocus={() => setRec(true)}
           onBlur={() => setRec(false)}
           onKeyDown={(e) => {
@@ -457,7 +457,7 @@ function HotkeyField(): React.JSX.Element {
         />
         {cur !== def && def && (
           <button className="ghost" onClick={() => apply(def)}>
-            Mặc định
+            Reset
           </button>
         )}
       </div>

@@ -61,7 +61,7 @@ def _user_content(req: AskRequest) -> list[dict] | str:
         return text
     return [
         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": req.screenshot_jpeg_b64}},
-        {"type": "text", "text": "Ảnh trên là màn hình hiện tại của người dùng trong cuộc họp.\n" + text},
+        {"type": "text", "text": "The image above shows the user's current screen during the meeting.\n" + text},
     ]
 
 
@@ -79,28 +79,28 @@ class AnthropicProvider:
                 anthropic.AsyncAnthropic(api_key=api_key, timeout=30.0) if api_key else anthropic.AsyncAnthropic(timeout=30.0)
             )
         except anthropic.AnthropicError as e:
-            raise LLMError("KEY_MISSING", "Chưa có API key. Nhập key trong Cài đặt hoặc chạy `ant auth login`.") from e
+            raise LLMError("KEY_MISSING", "Missing Claude API key. Add your key in Settings.") from e
 
     def _map(self, e: Exception) -> LLMError:
         a = self._a
         if isinstance(e, a.CredentialsError):
-            return LLMError("KEY_MISSING", "Chưa có API key. Nhập key trong Cài đặt hoặc chạy `ant auth login`.")
+            return LLMError("KEY_MISSING", "Missing Claude API key. Add your key in Settings.")
         if isinstance(e, (a.AuthenticationError, a.PermissionDeniedError)):
-            return LLMError("KEY_INVALID", "API key không hợp lệ, hết hạn hoặc không có quyền dùng model này.")
+            return LLMError("KEY_INVALID", "Invalid, expired, or unauthorized API key for this model.")
         if isinstance(e, a.RateLimitError):
-            return LLMError("RATE_LIMITED", "Nhà cung cấp đang giới hạn tốc độ, thử lại sau.")
+            return LLMError("RATE_LIMITED", "Rate limited by provider. Please try again shortly.")
         if isinstance(e, a.APITimeoutError):
-            return LLMError("LLM_TIMEOUT", "Không nhận được phản hồi kịp thời.")
+            return LLMError("LLM_TIMEOUT", "Provider did not respond in time.")
         if isinstance(e, a.APIStatusError):
-            return LLMError("LLM_ERROR", f"Lỗi từ nhà cung cấp (HTTP {e.status_code}).")
+            return LLMError("LLM_ERROR", f"Provider error (HTTP {e.status_code}).")
         if isinstance(e, a.APIConnectionError):
-            return LLMError("LLM_ERROR", "Không kết nối được tới nhà cung cấp.")
+            return LLMError("LLM_ERROR", "Could not connect to provider.")
         if isinstance(e, a.AnthropicError):
             if "Could not resolve authentication method" in str(e):
-                return LLMError("KEY_MISSING", "Chưa có API key Claude. Nhập key trong Cài đặt hoặc chuyển sang Gemini.")
+                return LLMError("KEY_MISSING", "Missing Claude API key. Add your key in Settings or switch to Gemini.")
             return LLMError("KEY_MISSING", str(e))
         if "Could not resolve authentication method" in str(e):
-            return LLMError("KEY_MISSING", "Chưa có API key Claude. Nhập key trong Cài đặt hoặc chuyển sang Gemini.")
+            return LLMError("KEY_MISSING", "Missing Claude API key. Add your key in Settings or switch to Gemini.")
         return LLMError("LLM_ERROR", str(e))
 
     async def stream(self, req: AskRequest) -> AsyncIterator[str]:
@@ -186,7 +186,7 @@ class GeminiProvider:
         if not self._api_key:
             raise LLMError(
                 "KEY_MISSING",
-                "Chưa có API key Gemini. Tạo key miễn phí tại aistudio.google.com/apikey rồi nhập trong Cài đặt.",
+                "Missing Gemini API key. Create a free key at aistudio.google.com/apikey and add it in Settings.",
             )
         return self._api_key
 
@@ -199,15 +199,15 @@ class GeminiProvider:
         except Exception:  # noqa: BLE001
             pass
         if status_code in (401, 403) or (status_code == 400 and ("api_key_invalid" in lower or "api key not valid" in lower)):
-            return LLMError("KEY_INVALID", "API key Gemini không hợp lệ hoặc không có quyền dùng model này.")
+            return LLMError("KEY_INVALID", "Invalid or unauthorized Gemini API key for this model.")
         if status_code == 429:
-            return LLMError("RATE_LIMITED", "Gemini đang giới hạn tốc độ (quota free tier), thử lại sau ít giây.")
+            return LLMError("RATE_LIMITED", "Gemini rate limit reached (free tier quota). Try again in a few seconds.")
         if status_code == 404:
-            return LLMError("LLM_ERROR", f"Không tìm thấy model Gemini `{self.model}`.")
+            return LLMError("LLM_ERROR", f"Gemini model `{self.model}` not found.")
         if status_code == 503:
-            return LLMError("LLM_ERROR", "Máy chủ Gemini đang quá tải (HTTP 503), thử lại sau vài giây.")
+            return LLMError("LLM_ERROR", "Gemini server is temporarily overloaded (HTTP 503). Please retry.")
         suffix = f": {detail[:160]}" if detail else ""
-        return LLMError("LLM_ERROR", f"Lỗi từ Gemini (HTTP {status_code}){suffix}.")
+        return LLMError("LLM_ERROR", f"Gemini error (HTTP {status_code}){suffix}.")
 
     def _headers(self) -> dict[str, str]:
         return {"x-goog-api-key": self._require_key(), "Content-Type": "application/json"}
@@ -218,7 +218,7 @@ class GeminiProvider:
             return [{"text": text}]
         return [
             {"inline_data": {"mime_type": "image/jpeg", "data": req.screenshot_jpeg_b64}},
-            {"text": "Ảnh trên là màn hình hiện tại của người dùng trong cuộc họp.\n" + text},
+            {"text": "The image above shows the user's current screen during the meeting.\n" + text},
         ]
 
     async def _discover_models(self, client: httpx.AsyncClient, exclude: set[str]) -> list[str]:
@@ -327,7 +327,7 @@ class GeminiProvider:
                                 if not candidates:
                                     block = (data.get("promptFeedback") or {}).get("blockReason")
                                     if block:
-                                        raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+                                        raise LLMError("REFUSED", "Gemini declined to answer this question.")
                                     continue
                                 cand = candidates[0]
                                 parts = (cand.get("content") or {}).get("parts") or []
@@ -338,10 +338,10 @@ class GeminiProvider:
                                     if text:
                                         yield text
                                 if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
-                                    raise LLMError("REFUSED", "Gemini từ chối trả lời câu hỏi này.")
+                                    raise LLMError("REFUSED", "Gemini declined to answer this question.")
                             return
                     except httpx.TimeoutException as e:
-                        last_err = LLMError("LLM_TIMEOUT", "Không nhận được phản hồi kịp thời từ Gemini.")
+                        last_err = LLMError("LLM_TIMEOUT", "Gemini did not respond in time.")
                         tried.add(model)
                         if fallback_queue is None:
                             fallback_queue = await self._discover_models(client, tried)
@@ -356,9 +356,9 @@ class GeminiProvider:
         except LLMError:
             raise
         except httpx.TimeoutException as e:
-            raise LLMError("LLM_TIMEOUT", "Không nhận được phản hồi kịp thời từ Gemini.") from e
+            raise LLMError("LLM_TIMEOUT", "Gemini did not respond in time.") from e
         except httpx.HTTPError as e:
-            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+            raise LLMError("LLM_ERROR", "Could not connect to Gemini.") from e
 
     async def summarize(self, transcript: list[tuple[str, str]]) -> MeetingSummary:
         headers = self._headers()
@@ -406,21 +406,21 @@ class GeminiProvider:
         except LLMError:
             raise
         except httpx.TimeoutException as e:
-            raise LLMError("LLM_TIMEOUT", "Không nhận được tóm tắt kịp thời từ Gemini.") from e
+            raise LLMError("LLM_TIMEOUT", "Gemini timed out while summarizing.") from e
         except httpx.HTTPError as e:
-            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+            raise LLMError("LLM_ERROR", "Could not connect to Gemini.") from e
 
         candidates = (data or {}).get("candidates") or []
         if not candidates:
-            raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
+            raise LLMError("REFUSED", "Could not generate a summary for this meeting.")
         parts = (candidates[0].get("content") or {}).get("parts") or []
         raw_json = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         if not raw_json:
-            raise LLMError("REFUSED", "Không tạo được tóm tắt cho cuộc họp này.")
+            raise LLMError("REFUSED", "Could not generate a summary for this meeting.")
         try:
             return MeetingSummary.model_validate_json(raw_json)
         except Exception as e:  # noqa: BLE001
-            raise LLMError("LLM_ERROR", "Gemini trả về định dạng tóm tắt không hợp lệ.") from e
+            raise LLMError("LLM_ERROR", "Gemini returned an invalid summary format.") from e
 
     async def check(self) -> None:
         """Validate the Gemini API key without spending tokens."""
@@ -438,9 +438,9 @@ class GeminiProvider:
         except LLMError:
             raise
         except httpx.TimeoutException as e:
-            raise LLMError("LLM_TIMEOUT", "Không kết nối kịp tới Gemini để kiểm tra key.") from e
+            raise LLMError("LLM_TIMEOUT", "Timed out connecting to Gemini to validate key.") from e
         except httpx.HTTPError as e:
-            raise LLMError("LLM_ERROR", "Không kết nối được tới Gemini.") from e
+            raise LLMError("LLM_ERROR", "Could not connect to Gemini.") from e
 
 
 class MockProvider:

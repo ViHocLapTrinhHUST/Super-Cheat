@@ -3,6 +3,7 @@ import { api, fmtClock, fmtSeconds, putSettings, type SessionRow, type Settings 
 import { MeetingCapture } from './audio'
 import { LiveSocket, type LiveEvent } from './live'
 
+export type LiveQuestion = { id: string; text: string; is_question: boolean }
 type Line = { id: string; speaker: 'me' | 'them'; text: string; start_ms: number; is_question: boolean }
 type Answer = {
   qa_id: string
@@ -18,9 +19,17 @@ type Answer = {
 }
 type Phase = 'idle' | 'consent' | 'starting' | 'live' | 'ending' | 'ended'
 
-const WHO = { me: 'Tôi', them: 'Họ' } as const
+const WHO = { me: 'Me', them: 'Them' } as const
 
-export default function LivePanel({ ready, settings }: { ready: boolean; settings: Settings | null }): React.JSX.Element {
+export default function LivePanel({
+  ready,
+  settings,
+  onLiveQuestions
+}: {
+  ready: boolean
+  settings: Settings | null
+  onLiveQuestions?: (qs: LiveQuestion[]) => void
+}): React.JSX.Element {
   const [phase, setPhase] = useState<Phase>('idle')
   const [informed, setInformed] = useState(false)
   const [screenCtx, setScreenCtx] = useState(false)
@@ -59,12 +68,21 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
   }, [lines, speaking, partial])
 
+  useEffect(() => {
+    if (!onLiveQuestions) return
+    const qs = lines
+      .filter((l) => l.speaker === 'them' && l.text.trim())
+      .map((l) => ({ id: l.id, text: l.text.trim(), is_question: l.is_question }))
+      .reverse()
+    onLiveQuestions(qs)
+  }, [lines, onLiveQuestions])
+
   const onEvent = (e: LiveEvent): void => {
     switch (e.type) {
       case 'status':
         setStt(
           e.stt === 'loading'
-            ? `Đang chuẩn bị mô hình nhận dạng giọng nói (${e.model}). Lần đầu cần tải về (~460 MB với “small”), có thể mất vài phút…`
+            ? `Loading speech-to-text model (${e.model}). First run downloads the model (~460 MB for “small”)…`
             : ''
         )
         break
@@ -94,7 +112,7 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
         setAnswers((xs) =>
           xs.map((a) =>
             a.qa_id === e.qa_id
-              ? { ...a, status: 'done', meta: `${e.model} · ${fmtSeconds(e.first_token_ms)}${e.used_screen ? ' · có màn hình' : ''}` }
+              ? { ...a, status: 'done', meta: `${e.model} · ${fmtSeconds(e.first_token_ms)}${e.used_screen ? ' · screen' : ''}` }
               : a
           )
         )
@@ -131,7 +149,7 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
       capRef.current = cap
       const res = await cap.start((f) => ws.sendAudio(f), screenCtx)
       setWarnings(res.warnings)
-      if (!res.mic && !res.system) throw new Error('Không bắt được nguồn âm thanh nào.')
+      if (!res.mic && !res.system) throw new Error('No audio input source could be captured.')
       if (res.screen) {
         const push = (): void => {
           const data = cap.snapshot()
@@ -204,34 +222,34 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
       <section className="grow idle">
         {phase === 'idle' ? (
           <>
-            <p className="lead">Nghe cuộc họp, chép lời hai phía và tự gợi ý trả lời khi người khác hỏi.</p>
+            <p className="lead">Listen to your meeting, transcribe both sides live, and auto-suggest answers when asked.</p>
             <button className="primary big" disabled={!ready} onClick={() => setPhase('consent')}>
-              Bắt đầu nghe cuộc họp
+              Start Listening
             </button>
-            <p className="hint">Âm thanh từ loa máy tính là “Họ”, micro là “Tôi”. Dùng tai nghe để tránh lẫn tiếng.</p>
+            <p className="hint">System audio is “Them”, microphone is “Me”. Use headphones to avoid echo.</p>
           </>
         ) : (
-          <div className="consent" role="dialog" aria-label="Đồng ý ghi âm">
-            <b>Bắt đầu nghe cuộc họp?</b>
+          <div className="consent" role="dialog" aria-label="Recording consent">
+            <b>Start listening to this meeting?</b>
             <p>
-              SuperCheat chép lời micro của bạn và âm thanh từ loa máy tính bằng mô hình chạy <b>ngay trên máy</b>. Âm thanh{' '}
-              <b>không được lưu</b>; transcript được lưu mã hoá trên máy này. Câu hỏi và đoạn hội thoại gần nhất được gửi tới
-              LLM để tạo câu trả lời.
+              SuperCheat transcribes your microphone and system audio <b>locally on this device</b>. Audio is <b>never saved</b>;
+              transcripts are stored encrypted locally. Questions and recent conversation context are sent to the LLM to generate
+              answers.
             </p>
             <label className="tg">
               <input type="checkbox" checked={informed} onChange={(e) => setInformed(e.target.checked)} />
-              <span>Tôi đã thông báo cho người tham gia rằng cuộc họp được chép lời</span>
+              <span>I have informed participants that this meeting is being transcribed</span>
             </label>
             <label className="tg">
               <input type="checkbox" checked={screenCtx} onChange={(e) => setScreenCtx(e.target.checked)} />
-              <span>Dùng ảnh màn hình làm ngữ cảnh (gửi kèm câu hỏi tới LLM)</span>
+              <span>Include screen capture as context (sent with questions to the LLM)</span>
             </label>
             <div className="row end">
               <button className="ghost" onClick={() => setPhase('idle')}>
-                Huỷ
+                Cancel
               </button>
               <button className="primary" disabled={!informed || phase === 'starting'} onClick={start}>
-                {phase === 'starting' ? 'Đang khởi động…' : 'Bắt đầu'}
+                {phase === 'starting' ? 'Starting…' : 'Start'}
               </button>
             </div>
           </div>
@@ -245,15 +263,15 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
     return (
       <section className="grow idle">
         <p className="lead">
-          Đã lưu “{session?.title}” · {lines.length} câu thoại · {answers.length} câu trả lời.
+          Saved “{session?.title}” · {lines.length} utterances · {answers.length} answers.
         </p>
-        <p className="hint">Tóm tắt và việc cần làm đang được tạo, xem trong Lịch sử.</p>
+        <p className="hint">Summary and action items are being generated. View them in History.</p>
         <div className="row">
           <button className="primary" onClick={() => window.supercheat.openManager('history')}>
-            Mở lịch sử
+            Open History
           </button>
           <button className="ghost" onClick={() => setPhase('idle')}>
-            Phiên mới
+            New Session
           </button>
         </div>
         {error && <p className="banner err">{error}</p>}
@@ -268,11 +286,11 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
       <div className="livebar">
         <span className={`rec ${sock === 'open' ? 'on' : ''}`} />
         <span>{fmtClock(elapsed)}</span>
-        <span className={`who ${speaking.them ? 'on' : ''}`}>Họ</span>
-        <span className={`who me ${speaking.me ? 'on' : ''}`}>Tôi</span>
-        {sock !== 'open' && <span className="warn">đang kết nối lại…</span>}
+        <span className={`who ${speaking.them ? 'on' : ''}`}>Them</span>
+        <span className={`who me ${speaking.me ? 'on' : ''}`}>Me</span>
+        {sock !== 'open' && <span className="warn">reconnecting…</span>}
         <button className="end" onClick={end} disabled={phase === 'ending'}>
-          {phase === 'ending' ? 'Đang lưu…' : 'Kết thúc'}
+          {phase === 'ending' ? 'Saving…' : 'End'}
         </button>
       </div>
       {stt && <p className="banner">{stt}</p>}
@@ -291,13 +309,13 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
         }}
       >
-        {lines.length === 0 && <p className="hint">Đang nghe… transcript sẽ hiện ở đây.</p>}
+        {lines.length === 0 && <p className="hint">Listening… live transcript will appear here.</p>}
         {lines.map((l) => (
           <p key={l.id} className={`ln ${l.speaker} ${l.is_question ? 'q' : ''}`}>
             <b>{WHO[l.speaker]}</b> {l.text}
             {l.speaker === 'them' && (
-              <button className="mini" title="Gợi ý trả lời câu này" onClick={() => wsRef.current?.send({ type: 'answer', segment_id: l.id })}>
-                Trả lời
+              <button className="mini" title="Suggest an answer for this line" onClick={() => wsRef.current?.send({ type: 'answer', segment_id: l.id })}>
+                Answer
               </button>
             )}
           </p>
@@ -309,7 +327,7 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
             </p>
           ) : speaking[who] ? (
             <p key={`p-${who}`} className="ln typing">
-              {WHO[who]} đang nói…
+              {WHO[who]} speaking…
             </p>
           ) : null
         )}
@@ -319,9 +337,9 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
         <section className={`ans ${answer.status}`}>
           <div className="h">
             <span title={answer.question}>
-              {answer.source === 'auto' ? 'Gợi ý' : 'Trả lời'} · {answer.question}
+              {answer.source === 'auto' ? 'Suggestion' : 'Answer'} · {answer.question}
             </span>
-            <span>{answer.status === 'streaming' ? 'đang trả lời…' : answer.status === 'stopped' ? 'đã dừng' : answer.meta ?? ''}</span>
+            <span>{answer.status === 'streaming' ? 'answering…' : answer.status === 'stopped' ? 'stopped' : answer.meta ?? ''}</span>
           </div>
           {answer.error ? (
             <p className="err">{answer.error}</p>
@@ -333,20 +351,20 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
           )}
           <div className="act">
             {streaming ? (
-              <button onClick={() => wsRef.current?.send({ type: 'stop_answer' })}>Dừng</button>
+              <button onClick={() => wsRef.current?.send({ type: 'stop_answer' })}>Stop</button>
             ) : (
               <>
-                <button onClick={() => pin(answer)}>{answer.pinned ? 'Bỏ ghim' : 'Ghim'}</button>
-                <button onClick={() => navigator.clipboard.writeText(answer.text).catch(() => undefined)}>Sao chép</button>
-                <button onClick={() => regenerate(answer)}>Tạo lại</button>
+                <button onClick={() => pin(answer)}>{answer.pinned ? 'Unpin' : 'Pin'}</button>
+                <button onClick={() => navigator.clipboard.writeText(answer.text).catch(() => undefined)}>Copy</button>
+                <button onClick={() => regenerate(answer)}>Retry</button>
               </>
             )}
             <span className="nav">
-              <button disabled={cur <= 0} onClick={() => setCur(cur - 1)} aria-label="Câu trước">
+              <button disabled={cur <= 0} onClick={() => setCur(cur - 1)} aria-label="Previous">
                 ‹
               </button>
               {cur + 1}/{answers.length}
-              <button disabled={cur >= answers.length - 1} onClick={() => setCur(cur + 1)} aria-label="Câu sau">
+              <button disabled={cur >= answers.length - 1} onClick={() => setCur(cur + 1)} aria-label="Next">
                 ›
               </button>
             </span>
@@ -363,9 +381,9 @@ export default function LivePanel({ ready, settings }: { ready: boolean; setting
           setFollowUp('')
         }}
       >
-        <input value={followUp} onChange={(e) => setFollowUp(e.target.value)} placeholder="Hỏi thêm trong ngữ cảnh cuộc họp…" />
+        <input value={followUp} onChange={(e) => setFollowUp(e.target.value)} placeholder="Ask a follow-up in meeting context…" />
         <button type="submit" disabled={!followUp.trim()}>
-          Hỏi
+          Ask
         </button>
       </form>
     </>

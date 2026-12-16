@@ -699,3 +699,75 @@ button:disabled {
     opacity: 0;
   }
 }
+
+/* ================= QuickAsk saved & live questions ================= */
+.ask-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ask-btns button {
+  flex: 1;
+  white-space: nowrap;
+}
+.ask-btns .save-q {
+  background: rgba(92, 195, 201, 0.16);
+  border: 1px solid rgba(92, 195, 201, 0.35);
+  color: #d8f2f4;
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.qlist {
+  overflow: auto;
+  gap: 10px;
+}
+.qgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.qtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5cc3c9;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.qrow {
+  display: flex;
+  gap: 4px;
+  align-items: stretch;
+}
+.qrow .qitem {
+  flex: 1;
+}
+.qrow .qitem.isq {
+  border-color: rgba(92, 195, 201, 0.55);
+  background: rgba(92, 195, 201, 0.18);
+}
+.qbadge {
+  display: inline-block;
+  background: #0b5d63;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 0 5px;
+  margin-right: 6px;
+}
+.qrow .qact {
+  flex: none;
+  width: 30px;
+  padding: 0;
+  text-align: center;
+  color: #8fa3aa;
+}
+.qrow .qact:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.empty .back-last {
+  background: rgba(11, 93, 99, 0.45);
+  border-color: rgba(92, 195, 201, 0.5);
+  font-weight: 600;
+}
