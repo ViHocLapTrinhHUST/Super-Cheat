@@ -8,7 +8,7 @@ declare global {
 
 export type Settings = {
   language: 'auto' | 'vi' | 'en'
-  llm_provider: 'gemini' | 'anthropic'
+  llm_provider: 'groq' | 'gemini' | 'anthropic'
   role_prompt: string
   auto_answer: boolean
   screen_context: boolean

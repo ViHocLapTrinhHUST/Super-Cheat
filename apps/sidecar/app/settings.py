@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 class Settings(BaseModel):
     language: Literal["auto", "en", "vi"] = "en"
-    llm_provider: Literal["gemini", "anthropic"] = "gemini"
+    llm_provider: Literal["groq", "gemini", "anthropic"] = "gemini"
     role_prompt: str = Field(default="", max_length=1000)
     auto_answer: bool = True
     screen_context: bool = False
@@ -22,7 +22,7 @@ class Settings(BaseModel):
 
 class SettingsPatch(BaseModel):
     language: Literal["auto", "en", "vi"] | None = None
-    llm_provider: Literal["gemini", "anthropic"] | None = None
+    llm_provider: Literal["groq", "gemini", "anthropic"] | None = None
     role_prompt: str | None = Field(default=None, max_length=1000)
     auto_answer: bool | None = None
     screen_context: bool | None = None

@@ -443,6 +443,206 @@ class GeminiProvider:
             raise LLMError("LLM_ERROR", "Could not connect to Gemini.") from e
 
 
+GROQ_API_BASE = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
+
+
+class GroqProvider:
+    """Groq LPU ultra-low-latency provider (OpenAI-compatible API, free tier at console.groq.com)."""
+
+    def __init__(self, api_key: str | None = None, model: str | None = None):
+        self._api_key = (api_key or os.getenv("GROQ_API_KEY") or "").strip() or None
+        self.model = model or os.getenv("SUPERCHEAT_GROQ_MODEL") or DEFAULT_GROQ_MODEL
+        self._vision_model = os.getenv("SUPERCHEAT_GROQ_VISION_MODEL") or DEFAULT_GROQ_VISION_MODEL
+
+    def _require_key(self) -> str:
+        if not self._api_key:
+            raise LLMError(
+                "KEY_MISSING",
+                "Missing Groq API key. Create a free key at console.groq.com/keys and add it in Settings.",
+            )
+        return self._api_key
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._require_key()}", "Content-Type": "application/json"}
+
+    def _map_status(self, status_code: int, body_text: str) -> LLMError:
+        detail = ""
+        try:
+            err_obj = json.loads(body_text).get("error") or {}
+            detail = str(err_obj.get("message") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        if status_code in (401, 403):
+            return LLMError("KEY_INVALID", "Invalid or unauthorized Groq API key.")
+        if status_code == 429:
+            return LLMError("RATE_LIMITED", "Groq rate limit reached. Try again in a few seconds.")
+        if status_code == 404:
+            return LLMError("LLM_ERROR", f"Groq model `{self.model}` not found.")
+        if status_code == 503:
+            return LLMError("LLM_ERROR", "Groq server is temporarily busy (HTTP 503). Please retry.")
+        suffix = f": {detail[:160]}" if detail else ""
+        return LLMError("LLM_ERROR", f"Groq error (HTTP {status_code}){suffix}.")
+
+    async def _discover_models(self, client: httpx.AsyncClient, exclude: set[str], vision: bool = False) -> list[str]:
+        resp = await client.get(f"{GROQ_API_BASE}/models", headers=self._headers())
+        if resp.status_code >= 400:
+            return []
+        items = resp.json().get("data") or []
+        names = [str(m.get("id") or "") for m in items if m.get("id") and str(m.get("id")) not in exclude]
+        bad = ("whisper", "guard", "tts", "orpheus", "playai", "distil", "safeguard", "prompt-guard")
+
+        def score(n: str) -> tuple[int, str]:
+            low = n.lower()
+            if any(b in low for b in bad):
+                return (0, low)
+            if vision:
+                if "llama-4" in low or "vision" in low:
+                    return (100, low)
+                return (0, low)
+            if low == "llama-3.3-70b-versatile":
+                return (100, low)
+            if low == "llama-3.1-8b-instant":
+                return (95, low)
+            if "llama-4" in low:
+                return (90, low)
+            if "llama-3" in low or "qwen" in low:
+                return (80, low)
+            return (40, low)
+
+        return [n for n in sorted(names, key=score, reverse=True) if score(n)[0] > 0]
+
+    def _user_content(self, req: AskRequest, include_image: bool) -> list[dict] | str:
+        text = build_user_message(req.question, req.language, req.role, req.transcript)
+        if not include_image or not req.screenshot_jpeg_b64:
+            return text
+        return [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{req.screenshot_jpeg_b64}"}},
+            {"type": "text", "text": "The image above shows the user's current screen during the meeting.\n" + text},
+        ]
+
+    async def stream(self, req: AskRequest) -> AsyncIterator[str]:
+        headers = self._headers()
+        use_vision = bool(req.screenshot_jpeg_b64)
+        active_model = self._vision_model if use_vision else self.model
+        tried: set[str] = set()
+        fallback_queue: list[str] | None = None
+        last_err: LLMError | None = None
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+                for _ in range(4):
+                    payload = {
+                        "model": active_model,
+                        "stream": True,
+                        "max_tokens": 1024,
+                        "temperature": 0.4,
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": self._user_content(req, use_vision)},
+                        ],
+                    }
+                    async with client.stream("POST", f"{GROQ_API_BASE}/chat/completions", headers=headers, json=payload) as resp:
+                        if resp.status_code in (400, 404, 429, 503):
+                            body = (await resp.aread()).decode("utf-8", errors="ignore")
+                            last_err = self._map_status(resp.status_code, body)
+                            if resp.status_code == 400 and use_vision:
+                                # Vision model rejected image/model: fall back to ultra-fast text model.
+                                use_vision = False
+                                active_model = self.model
+                                continue
+                            if resp.status_code in (404, 429, 503):
+                                tried.add(active_model)
+                                if fallback_queue is None:
+                                    fallback_queue = await self._discover_models(client, tried, vision=use_vision)
+                                next_m = next((m for m in fallback_queue if m not in tried), None)
+                                if next_m:
+                                    active_model = next_m
+                                    if not use_vision:
+                                        self.model = next_m
+                                    continue
+                            raise last_err
+                        if resp.status_code >= 400:
+                            body = (await resp.aread()).decode("utf-8", errors="ignore")
+                            raise self._map_status(resp.status_code, body)
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            data = json.loads(raw)
+                            choices = data.get("choices") or []
+                            if not choices:
+                                continue
+                            delta = (choices[0].get("delta") or {}).get("content")
+                            if delta:
+                                yield delta
+                        return
+                if last_err:
+                    raise last_err
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Groq did not respond in time.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Could not connect to Groq.") from e
+
+    async def summarize(self, transcript: list[tuple[str, str]]) -> MeetingSummary:
+        headers = self._headers()
+        sys_prompt = (
+            SUMMARY_PROMPT
+            + '\nReturn ONLY valid JSON matching: {"overview": string, "key_points": string[], '
+            '"action_items": [{"content": string, "owner": string|null, "due_hint": string|null}]}.'
+        )
+        payload = {
+            "model": self.model,
+            "temperature": 0.2,
+            "max_tokens": 4096,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": f"<transcript>\n{format_transcript(transcript)}\n</transcript>"},
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+                resp = await client.post(f"{GROQ_API_BASE}/chat/completions", headers=headers, json=payload)
+                if resp.status_code >= 400:
+                    raise self._map_status(resp.status_code, resp.text)
+                data = resp.json()
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Groq timed out while summarizing.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Could not connect to Groq.") from e
+
+        choices = data.get("choices") or []
+        raw_json = ((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
+        if not raw_json:
+            raise LLMError("REFUSED", "Could not generate a summary for this meeting.")
+        try:
+            return MeetingSummary.model_validate_json(raw_json)
+        except Exception as e:  # noqa: BLE001
+            raise LLMError("LLM_ERROR", "Groq returned an invalid summary format.") from e
+
+    async def check(self) -> None:
+        """Validate the Groq API key without spending tokens."""
+        headers = self._headers()
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=10.0)) as client:
+                resp = await client.get(f"{GROQ_API_BASE}/models", headers=headers)
+                if resp.status_code >= 400:
+                    raise self._map_status(resp.status_code, resp.text)
+        except LLMError:
+            raise
+        except httpx.TimeoutException as e:
+            raise LLMError("LLM_TIMEOUT", "Timed out connecting to Groq to validate key.") from e
+        except httpx.HTTPError as e:
+            raise LLMError("LLM_ERROR", "Could not connect to Groq.") from e
+
+
 class MockProvider:
     """Deterministic provider for development without a key and for tests."""
 
@@ -505,6 +705,8 @@ def active_model_name() -> str:
     name = active_provider_name()
     if name == "mock":
         return "mock"
+    if name == "groq":
+        return os.getenv("SUPERCHEAT_GROQ_MODEL") or DEFAULT_GROQ_MODEL
     if name == "gemini":
         return os.getenv("SUPERCHEAT_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
     return os.getenv("SUPERCHEAT_MODEL", "claude-opus-5-5")
@@ -513,6 +715,8 @@ def active_model_name() -> str:
 def _build_provider(name: str, api_key: str | None) -> LLMProvider:
     if name == "mock":
         return MockProvider()
+    if name == "groq":
+        return GroqProvider(api_key=api_key)
     if name == "gemini":
         return GeminiProvider(api_key=api_key)
     return AnthropicProvider(api_key=api_key)

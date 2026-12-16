@@ -349,6 +349,7 @@ function SettingsView(): React.JSX.Element {
               setKeyMsg(null)
             }}
           >
+            <option value="groq">Groq · Llama 3.3 70B (Ultra-fast ~0.4s · free tier)</option>
             <option value="gemini">Gemini Flash (Google AI Studio · free tier)</option>
             <option value="anthropic">Claude (Anthropic API)</option>
           </select>
@@ -356,9 +357,11 @@ function SettingsView(): React.JSX.Element {
         <p className="muted">
           {keyStatus?.saved
             ? `Using saved key: ${keyStatus.masked}`
-            : s.llm_provider === 'gemini'
-              ? 'No key saved — create a free key at aistudio.google.com/apikey and paste it here.'
-              : 'No key saved — falls back to ANTHROPIC_API_KEY if set.'}
+            : s.llm_provider === 'groq'
+              ? 'No key saved — create a free ultra-fast key at console.groq.com/keys and paste it here.'
+              : s.llm_provider === 'gemini'
+                ? 'No key saved — create a free key at aistudio.google.com/apikey and paste it here.'
+                : 'No key saved — falls back to ANTHROPIC_API_KEY if set.'}
           {keyStatus && !keyStatus.encrypted && ' (Warning: OS encryption unavailable, key stored as plain text.)'}
         </p>
         <div className="row">
@@ -366,7 +369,7 @@ function SettingsView(): React.JSX.Element {
             className="in grow"
             type="password"
             autoComplete="off"
-            placeholder={s.llm_provider === 'gemini' ? 'AIza…' : 'sk-ant-…'}
+            placeholder={s.llm_provider === 'groq' ? 'gsk_…' : s.llm_provider === 'gemini' ? 'AIza…' : 'sk-ant-…'}
             value={key}
             onChange={(e) => setKey(e.target.value)}
           />
