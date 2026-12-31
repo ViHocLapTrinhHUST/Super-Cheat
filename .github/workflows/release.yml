@@ -1,0 +1,101 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build the installer and open a draft GitHub Release.
+# A manual run on a branch only builds the installer and keeps it as a workflow artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version in apps/desktop/package.json"
+          }
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: apps/sidecar/requirements.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      # One command per step: PowerShell does not stop when an earlier native command fails.
+      - name: Install sidecar dependencies
+        working-directory: apps/sidecar
+        run: python -m pip install -r requirements.txt
+      - name: Test sidecar
+        working-directory: apps/sidecar
+        run: python -m pytest -q
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Typecheck desktop
+        working-directory: apps/desktop
+        run: npm run typecheck
+
+      # Also downloads the Whisper models that ship inside the installer.
+      - name: Build sidecar
+        working-directory: apps/desktop
+        run: npm run build:sidecar
+      # Unsigned: no signing certificate is configured. electron-builder downloads Electron itself.
+      - name: Build installer
+        working-directory: apps/desktop
+        run: npm run dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: apps/desktop/release/SuperCheat-Setup-*.exe
+          if-no-files-found: error
+          compression-level: 0 # the installer is already compressed
+          retention-days: 7
+
+  # Separate job so that the write token is never exposed to the build or its dependencies.
+  draft-release:
+    name: Draft GitHub Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+          path: installer
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::A release for $GITHUB_REF_NAME already exists. Delete it before running this again."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" installer/*.exe \
+            --draft --verify-tag --generate-notes --title "SuperCheat $GITHUB_REF_NAME"
